@@ -2,10 +2,10 @@
 const get = async (u, kind) => { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: ${r.status}`); return kind === 'json' ? r.json() : new Uint8Array(await r.arrayBuffer()); };
 export const THR = [90, 95, 100];
 export let core, land, N, C;
-let prism, future, daymet;
+let prism, future, daymet, extra;
 const days = new Map();
 export async function load() {
-  [core, land, prism, future] = await Promise.all([get('data/core.json', 'json'), get('data/land.json', 'json'), get('data/prism.bin'), get('data/future.bin')]);
+  [core, land, prism, future, extra] = await Promise.all([get('data/core.json', 'json'), get('data/land.json', 'json'), get('data/prism.bin'), get('data/future.bin'), get('data/extra.bin')]);
   N = core.id.length; C = core.cells;
   core.find = core.name.map((v, i) => `${v} ${core.districts[core.d[i]]} ${core.counties[core.c[i]]}`.toLowerCase());
 }
@@ -20,6 +20,9 @@ export function stat(i, q, k = 0) {
 }
 export const hot = (i, q) => stat(i, q, 0);
 export const streak = (i, q) => stat(i, q, 1);
+// PRISM only: hot spells (3+ hot days in a row), nights that stayed at 68F or warmer, warmest night
+export const extras = (i, q) => { const y = core.years.indexOf(q.year), at = k => extra[(y * 5 + k) * C + core.cell[i]]; return { spells: at(THR.indexOf(q.thr)), nights: at(3), warmest: at(4) }; };
+export const missingKids = c => core.c.reduce((n, v, i) => n + (v === c && core.kids[i] == null ? 1 : 0), 0);
 export const futureRange = (i, q) => { const f = { ...q, year: 'future' }; return { lo: stat(i, f, 2), hi: stat(i, f, 3), base: stat(i, f, 4), mid: stat(i, f, 0) }; };
 // Daily highs for one school year: t(day, cell) in whole degrees F, plus running hot-day counts.
 export function daily(year) {

@@ -111,18 +111,32 @@ for sc in ['ssp245', 'ssp370']:
 (OUT / 'future.bin').write_bytes(b''.join(b.tobytes() for b in blob))
 
 # ---- daily highs, whole degrees F rounded DOWN so that "stored >= 95" means exactly "reached 95F"
-daily = {}
+daily, extra = {}, []
 m = np.frombuffer((OUT / 'prism.bin').read_bytes(), np.uint8).reshape(len(years + recent), 3, 2, len(cells))
 for k, y in enumerate(years + recent):
     y0 = int(y[:4])
     files = [f for f in [f'{SRC}/historical/{PRISM}/{y0}.parquet', f'{SRC}/historical/{PRISM}/{y0+1}.parquet'] if Path(f).exists()] if y in years else [f'{SRC}/recent_prism/temperature.parquet']
-    d = q(f"select cell_id, cast(date as date) as date, tmax_c from read_parquet({files}) where cast(date as date) between date '{y0}-08-01' and date '{y0+1}-06-30'")
+    d = q(f"select cell_id, cast(date as date) as date, tmax_c, tmin_c from read_parquet({files}) where cast(date as date) between date '{y0}-08-01' and date '{y0+1}-06-30'")
     p = d.pivot(index='date', columns='cell_id', values='tmax_c')[cells].sort_index()
     assert p.notna().all().all() and (np.diff(pd.to_datetime(p.index)).astype('timedelta64[D]').astype(int) == 1).all()
     f = np.floor(np.round(p.values.astype(float), 2) * 1.8 + 32 + 1e-6)
     for j, t in enumerate(THR): assert ((f >= t).sum(0) == m[k, j, 0]).all(), (y, t)   # must equal the published counts
     (OUT / 'daily' / f'{y}.bin').write_bytes(np.clip(f + 60, 0, 255).astype(np.uint8).tobytes())
+    # hot spells = runs of 3+ hot days; must equal the published counts
+    pub = q(f"select cell_id, threshold_f, max(hot_spell_events_observed) n from '{SRC}/{'annual_heat_metrics' if y in years else 'recent_prism/school_heat_metrics'}.parquet' where source='{PRISM}' and school_year='{y}' group by 1,2")
+    for t in THR:
+        run, n = np.zeros(len(cells), int), np.zeros(len(cells), int)
+        for row in f >= t:
+            run = np.where(row, run + 1, 0); n += run == 3
+        assert (n == pub[pub.threshold_f == t].set_index('cell_id').n.reindex(cells).values).all(), ('spells', y, t)
+        extra.append(u8(n, 'spells'))
+    low = d.pivot(index='date', columns='cell_id', values='tmin_c')[cells].sort_index()
+    assert low.notna().all().all()
+    low = np.floor(np.round(low.values.astype(float), 2) * 1.8 + 32 + 1e-6)
+    extra += [u8((low >= 68).sum(0), 'warm nights'), u8(low.max(0), 'warmest night')]
     daily[y] = dict(start=f'{y0}-08-01', days=len(p))
+
+(OUT / 'extra.bin').write_bytes(b''.join(b.tobytes() for b in extra))
 
 # ---- grown-ups' page: family income quarters
 eq = q(f"""select school_year y, qt, avg(h) h, count(*) n from (select school_year, ntile(4) over(partition by school_year order by frpm_fraction, school_id) qt, hot_days_observed h
